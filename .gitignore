@@ -1,0 +1,9 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 本地演示与临时数据
+samples/generated/
+data/
+*.log

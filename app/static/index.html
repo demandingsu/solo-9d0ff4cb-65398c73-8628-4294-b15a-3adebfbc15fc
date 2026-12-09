@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>备用检定台 · 曲线库恢复台</title>
+<style>
+  :root { --bg:#0f1623; --panel:#182234; --line:#28364d; --fg:#e6ecf5; --muted:#8fa1bb;
+          --ok:#37c97f; --warn:#f0b450; --err:#ef6a6a; --accent:#5aa0ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.6 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+         background:var(--bg); color:var(--fg); }
+  header { padding:18px 28px; border-bottom:1px solid var(--line); display:flex;
+           align-items:baseline; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .sub { color:var(--muted); font-size:13px; }
+  main { display:grid; grid-template-columns:1fr 1fr; gap:18px; padding:18px 28px; max-width:1280px; margin:auto; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .card h2 { font-size:15px; margin:0 0 12px; color:var(--accent); }
+  .full { grid-column:1 / -1; }
+  label { display:block; color:var(--muted); margin:8px 0 4px; font-size:13px; }
+  textarea, input { width:100%; background:#0c1320; color:var(--fg); border:1px solid var(--line);
+                    border-radius:6px; padding:8px 10px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12.5px; }
+  textarea { min-height:150px; resize:vertical; }
+  button { background:var(--accent); color:#08111f; border:0; border-radius:6px; padding:8px 16px;
+           font-weight:600; cursor:pointer; margin:8px 8px 0 0; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  button.danger { background:var(--err); color:#1b0808; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .pill { display:inline-block; padding:1px 9px; border-radius:999px; font-size:12px; }
+  .RUNNING { background:#1d3a5f; color:#9cc6ff; }
+  .PAUSED  { background:#4a3a16; color:var(--warn); }
+  .READY   { background:#16402c; color:var(--ok); }
+  .ABORTED { background:#4a1d1d; color:var(--err); }
+  .PUBLISHED { background:#16402c; color:var(--ok); }
+  .muted { color:var(--muted); }
+  .msg { margin-top:10px; padding:8px 10px; border-radius:6px; font-size:13px; display:none; white-space:pre-wrap; }
+  .msg.ok { display:block; background:#12301f; color:var(--ok); }
+  .msg.err { display:block; background:#381717; color:var(--err); }
+  .bar { height:8px; background:#0c1320; border-radius:999px; overflow:hidden; margin:8px 0; }
+  .bar i { display:block; height:100%; background:var(--accent); }
+  code { background:#0c1320; padding:1px 5px; border-radius:4px; }
+  @media (max-width:900px){ main{ grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>备用检定台 · 曲线库恢复台</h1>
+  <span class="sub">WAL 备份乱序接收 · 从现用版接续恢复 · 查询只见已发布完整库</span>
+  <span class="sub" style="margin-left:auto" id="clock"></span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>① 上传 WAL 备份（可乱序、可重复传）</h2>
+    <label>备份段 JSON（也支持外层包一个 <code>{"segment": {...}}</code>）</label>
+    <textarea id="backupText" placeholder='{"version":5,"producer":"disk-A","ops":[{"type":"replace","probe_id":"P-101","curve":{...}}]}'></textarea>
+    <button onclick="uploadBackup()">确认接收</button>
+    <button class="ghost" onclick="fillExample()">填入示例</button>
+    <div class="msg" id="uploadMsg"></div>
+  </section>
+
+  <section class="card">
+    <h2>② 接收情况与冲突登记</h2>
+    <p class="muted">现用发布版：<b id="publishedVer">-</b>　已接收版号：<span id="receivedVers">-</span></p>
+    <table>
+      <thead><tr><th>版号</th><th>来源盘</th><th>内容哈希（前12位）</th></tr></thead>
+      <tbody id="segTable"><tr><td colspan="3" class="muted">暂无</td></tr></tbody>
+    </table>
+    <h2 style="margin-top:16px">同版内容冲突</h2>
+    <table>
+      <thead><tr><th>版号</th><th>冲突件哈希</th><th>来源</th></tr></thead>
+      <tbody id="conflictTable"><tr><td colspan="3" class="muted">无冲突</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="card full">
+    <h2>③ 恢复到更高目标版本</h2>
+    <label>目标版本号（必须高于现用版；缺版或同版冲突会直接列出版号，不会动现用库）</label>
+    <input id="targetVer" type="number" min="1" style="max-width:220px" placeholder="例如 6">
+    <div>
+      <button onclick="startRecovery()">开始恢复</button>
+      <button class="ghost" onclick="pauseResume()" id="pauseBtn">暂停</button>
+      <button class="ghost" onclick="publishTarget()" id="publishBtn">确认发布目标库</button>
+      <button class="danger" onclick="cancelRecovery()" id="cancelBtn">取消恢复</button>
+    </div>
+    <div id="recoveryBox" class="muted" style="margin-top:10px">当前没有进行中的恢复会话。</div>
+    <div class="msg" id="recoveryMsg"></div>
+  </section>
+
+  <section class="card">
+    <h2>④ 查询现用曲线库（恢复期间也只看到完整旧库/已发布目标库）</h2>
+    <p class="muted">库版本：<b id="libVer">-</b>　探头数：<b id="libCount">-</b></p>
+    <table>
+      <thead><tr><th>探头</th><th>曲线 ID</th><th>类型</th></tr></thead>
+      <tbody id="libTable"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>⑤ 单探头查询</h2>
+    <label>探头编号</label>
+    <input id="probeId" style="max-width:220px" placeholder="例如 P-101">
+    <button onclick="queryProbe()">查询</button>
+    <pre id="probeOut" class="muted" style="white-space:pre-wrap;word-break:break-all"></pre>
+  </section>
+
+  <section class="card full">
+    <h2>⑥ 最近审计事件</h2>
+    <table>
+      <tbody id="eventTable"></tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let lastRecoveryId = null;
+let pollTimer = null;
+
+function showMsg(el, text, ok) {
+  el.textContent = text;
+  el.className = "msg " + (ok ? "ok" : "err");
+}
+function clearMsg(el) { el.className = "msg"; el.textContent = ""; }
+
+async function api(path, options) {
+  const resp = await fetch(path, options);
+  const data = await resp.json().catch(() => ({ error: "响应解析失败" }));
+  if (!resp.ok) throw Object.assign(new Error(data.error || ("HTTP " + resp.status)), { data });
+  return data;
+}
+const post = (path, body) => api(path, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: body === undefined ? "" : JSON.stringify(body),
+});
+
+function fillExample() {
+  const v = Math.max(1, parseInt($("targetVer").value || "1", 10));
+  $("backupText").value = JSON.stringify({
+    version: v, producer: "disk-A",
+    ops: [{ type: "replace", probe_id: "P-101",
+           curve: { curve_id: "C-" + v + "-77", kind: "temperature",
+                    points: [[0, 20 + v], [1, 22 + v]] } }]
+  }, null, 2);
+}
+
+async function uploadBackup() {
+  clearMsg($("uploadMsg"));
+  let doc;
+  try { doc = JSON.parse($("backupText").value); }
+  catch (e) { return showMsg($("uploadMsg"), "JSON 解析失败: " + e.message, false); }
+  try {
+    const r = await post("/api/backups", doc);
+    showMsg($("uploadMsg"), `v${r.version} ${r.status}：${r.message}`, r.status !== "conflict");
+    refresh();
+  } catch (e) { showMsg($("uploadMsg"), e.message, false); }
+}
+
+async function startRecovery() {
+  clearMsg($("recoveryMsg"));
+  const target = parseInt($("targetVer").value, 10);
+  if (!target) return showMsg($("recoveryMsg"), "请填写目标版本号", false);
+  try {
+    const r = await post("/api/recoveries", { target_version: target });
+    lastRecoveryId = r.recovery.recovery_id;
+    showMsg($("recoveryMsg"), "恢复会话已创建：" + lastRecoveryId, true);
+  } catch (e) {
+    const d = e.data || {};
+    if (d.missing_versions || d.conflict_versions) {
+      showMsg($("recoveryMsg"),
+        "预检未通过，现用曲线库未受影响：\n" +
+        (d.missing_versions && d.missing_versions.length ? "缺版：" + d.missing_versions.join(", ") + "\n" : "") +
+        (d.conflict_versions && d.conflict_versions.length ? "冲突版：" + d.conflict_versions.join(", ") : ""), false);
+    } else showMsg($("recoveryMsg"), e.message, false);
+  }
+  refresh();
+}
+
+async function pauseResume() {
+  if (!lastRecoveryId) return;
+  const box = $("recoveryBox").dataset.status;
+  try {
+    if (box === "RUNNING") await post(`/api/recoveries/${lastRecoveryId}/pause`);
+    else if (box === "PAUSED") await post(`/api/recoveries/${lastRecoveryId}/resume`);
+    refresh();
+  } catch (e) { showMsg($("recoveryMsg"), e.message, false); }
+}
+async function cancelRecovery() {
+  if (!lastRecoveryId) return;
+  try { await post(`/api/recoveries/${lastRecoveryId}/cancel`, { reason: "网页手动取消" }); refresh(); }
+  catch (e) { showMsg($("recoveryMsg"), e.message, false); }
+}
+async function publishTarget() {
+  if (!lastRecoveryId) return;
+  try {
+    const r = await post(`/api/recoveries/${lastRecoveryId}/publish`);
+    showMsg($("recoveryMsg"), `已发布目标库 v${r.target_version}，查询即刻切换`, true);
+    refresh();
+  } catch (e) { showMsg($("recoveryMsg"), e.message, false); }
+}
+
+async function queryProbe() {
+  const id = encodeURIComponent($("probeId").value.trim());
+  const out = $("probeOut");
+  if (!id) { out.textContent = "请输入探头编号"; return; }
+  try {
+    const r = await api("/api/probes/" + id);
+    out.textContent = JSON.stringify(r, null, 2);
+  } catch (e) { out.textContent = e.message; }
+}
+
+function renderRecovery(rec) {
+  const box = $("recoveryBox");
+  const pauseBtn = $("pauseBtn"), pubBtn = $("publishBtn"), cancelBtn = $("cancelBtn");
+  if (!rec) {
+    box.dataset.status = "";
+    box.innerHTML = '当前没有进行中的恢复会话。';
+    pauseBtn.disabled = pubBtn.disabled = cancelBtn.disabled = true;
+    return;
+  }
+  lastRecoveryId = rec.recovery_id;
+  box.dataset.status = rec.status;
+  const pct = rec.progress ? rec.progress.percent : 0;
+  box.innerHTML = `
+    <div>会话 <code>${rec.recovery_id}</code>
+      状态 <span class="pill ${rec.status}">${rec.status}</span>
+      ${rec.abort_reason ? `<span style="color:var(--err)">（${rec.abort_reason}）</span>` : ""}
+    </div>
+    <div class="muted">区间 v${rec.from_version} → v${rec.target_version}，
+      已套用至 v${rec.last_applied_version}（${rec.progress.applied}/${rec.progress.total}）</div>
+    <div class="bar"><i style="width:${pct}%"></i></div>
+    <div class="muted">创建 ${rec.created_at}　更新 ${rec.updated_at}</div>`;
+  pauseBtn.disabled = rec.status !== "RUNNING" && rec.status !== "PAUSED";
+  pauseBtn.textContent = rec.status === "PAUSED" ? "继续" : "暂停";
+  pubBtn.disabled = rec.status !== "READY";
+  cancelBtn.disabled = false;
+}
+
+async function refresh() {
+  $("clock").textContent = new Date().toLocaleString("zh-CN");
+  try {
+    const d = await api("/api/diagnostics");
+    $("publishedVer").textContent = "v" + d.published_version;
+    $("receivedVers").textContent = d.received_versions.length
+      ? d.received_versions.map(v => "v" + v).join("、") : "（无）";
+    const backups = await api("/api/backups");
+    $("segTable").innerHTML = backups.backups.length ? "" : '<tr><td colspan="3" class="muted">暂无</td></tr>';
+    for (const s of backups.backups) {
+      $("segTable").insertAdjacentHTML("beforeend",
+        `<tr><td>v${s.version}</td><td>${s.producer || "-"}（${s.op_count} 条变更）</td>
+         <td><code>${s.content_hash.slice(0, 12)}</code></td></tr>`);
+    }
+    $("conflictTable").innerHTML = d.conflicts.length ? "" : '<tr><td colspan="3" class="muted">无冲突</td></tr>';
+    for (const c of d.conflicts) {
+      $("conflictTable").insertAdjacentHTML("beforeend",
+        `<tr><td>v${c.version}</td><td><code>${c.content_hash.slice(0,12)}</code></td><td>${c.producer || "-"}</td></tr>`);
+    }
+    renderRecovery(d.active_recovery);
+
+    const lib = await api("/api/library");
+    $("libVer").textContent = "v" + lib.version;
+    const ids = Object.keys(lib.library).sort();
+    $("libCount").textContent = ids.length;
+    $("libTable").innerHTML = ids.map(id =>
+      `<tr><td>${id}</td><td>${lib.library[id].curve_id}</td><td>${lib.library[id].kind || "-"}</td></tr>`).join("");
+
+    const ev = await api("/api/events");
+    $("eventTable").innerHTML = ev.events.slice().reverse().map(e =>
+      `<tr><td style="white-space:nowrap;color:var(--muted)">${e.event}</td>
+       <td class="muted"><code>${JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => k!=="event")))}</code></td></tr>`
+    ).join("");
+  } catch (e) { /* 轮询失败静默，下一轮重试 */ }
+}
+
+$("pauseBtn").disabled = $("publishBtn").disabled = $("cancelBtn").disabled = true;
+refresh();
+pollTimer = setInterval(refresh, 2000);
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+# 备用检定台 · 旧版曲线库 WAL 恢复台
+# 启动: docker compose up -d  （网页 http://localhost:8080）
+services:
+  recovery-console:
+    build: .
+    image: calibration-recovery-console:1.0
+    container_name: calibration-recovery-console
+    ports:
+      - "8080:8080"
+    environment:
+      # 每套用一版后的停顿秒数：本地演示暂停/继续时可调大；生产设为 0
+      RECOVERY_PACING: "0"
+      # 首次启动装回的旧库种子（可选）。把种子放到 ./seed/ 目录挂载进去；
+      # 不提供时使用内置最小样例库。已初始化后该文件不再生效。
+      RECOVERY_SEED: "/seed/seed_library.json"
+    volumes:
+      - recovery-data:/data
+      - ./seed:/seed:ro
+    restart: unless-stopped
+
+volumes:
+  recovery-data:
